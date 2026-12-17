@@ -10,19 +10,18 @@ BASE_URL = "https://v3.football.api-sports.io"
 ARQUIVO_SAIDA = "jogadores.json"
 MINUTOS_MINIMOS = 270
 
-# Margem de segurança alta para rodar até o bloqueio real da API ou limite diário
 MAX_REQUISICOES_POR_EXECUCAO = 98
 
 LIGAS_CONFIG = [
-    {"id": 71, "nome": "Brasileirão Série A", "fator": 0.85, "temporadas": [2026, 2025, 2024], "max_paginas": 10},
-    {"id": 39, "nome": "Premier League", "fator": 1.00, "temporadas": [2025, 2024], "max_paginas": 8},
-    {"id": 140, "nome": "La Liga", "fator": 0.95, "temporadas": [2025, 2024], "max_paginas": 8},
-    {"id": 78, "nome": "Bundesliga", "fator": 0.93, "temporadas": [2025, 2024], "max_paginas": 8},
-    {"id": 135, "nome": "Serie A", "fator": 0.92, "temporadas": [2025, 2024], "max_paginas": 8},
-    {"id": 61, "nome": "Ligue 1", "fator": 0.88, "temporadas": [2025, 2024], "max_paginas": 8},
-    {"id": 72, "nome": "Brasileirão Série B", "fator": 0.72, "temporadas": [2026, 2025, 2024], "max_paginas": 10},
-    {"id": 94, "nome": "Liga Portugal", "fator": 0.84, "temporadas": [2025, 2024], "max_paginas": 6},
-    {"id": 88, "nome": "Eredivisie", "fator": 0.82, "temporadas": [2025, 2024], "max_paginas": 6},
+    {"id": 71, "nome": "Brasileirão Série A", "fator": 0.85, "temporadas": [2025, 2024, 2026], "max_paginas": 12},
+    {"id": 39, "nome": "Premier League", "fator": 1.00, "temporadas": [2025, 2024], "max_paginas": 10},
+    {"id": 140, "nome": "La Liga", "fator": 0.95, "temporadas": [2025, 2024], "max_paginas": 10},
+    {"id": 78, "nome": "Bundesliga", "fator": 0.93, "temporadas": [2025, 2024], "max_paginas": 10},
+    {"id": 135, "nome": "Serie A", "fator": 0.92, "temporadas": [2025, 2024], "max_paginas": 10},
+    {"id": 61, "nome": "Ligue 1", "fator": 0.88, "temporadas": [2025, 2024], "max_paginas": 10},
+    {"id": 72, "nome": "Brasileirão Série B", "fator": 0.72, "temporadas": [2025, 2024, 2026], "max_paginas": 12},
+    {"id": 94, "nome": "Liga Portugal", "fator": 0.84, "temporadas": [2025, 2024], "max_paginas": 8},
+    {"id": 88, "nome": "Eredivisie", "fator": 0.82, "temporadas": [2025, 2024], "max_paginas": 8},
 ]
 
 
@@ -76,8 +75,7 @@ def _detectou_bloqueio_cota(status_code, payload_erros, texto_resposta=""):
         "daily limit",
         "quota",
         "limit reached",
-        "exceeded",
-        "plan",
+        "limit for the day",
         "suspended",
     ]
     return any(termo in texto for termo in termos_limite)
@@ -128,6 +126,7 @@ def buscar_jogadores_liga(cfg, estado_reqs):
     nome_liga = cfg["nome"]
     liga_id = cfg["id"]
     max_paginas = cfg.get("max_paginas", 5)
+    acumulado_liga = []
 
     for temporada in cfg.get("temporadas", []):
         if estado_reqs["usadas"] >= MAX_REQUISICOES_POR_EXECUCAO:
@@ -137,7 +136,7 @@ def buscar_jogadores_liga(cfg, estado_reqs):
         registros = []
         pagina = 1
         total_paginas = 1
-        bloqueio_temporada = False
+        pular_temporada = False
 
         while pagina <= total_paginas and pagina <= max_paginas:
             if estado_reqs["usadas"] >= MAX_REQUISICOES_POR_EXECUCAO:
@@ -167,9 +166,9 @@ def buscar_jogadores_liga(cfg, estado_reqs):
             if erros:
                 if _detectou_bloqueio_cota(resp.status_code, erros, texto):
                     raise LimiteDiarioAtingido(f"API-Football bloqueou por limite: {erros}")
-                print(f"[AVISO] API retornou erro em {nome_liga} ({temporada}): {erros}")
+                print(f"[AVISO] API retornou aviso em {nome_liga} ({temporada}): {erros}. Pulando temporada.")
                 registros = []
-                bloqueio_temporada = True
+                pular_temporada = True
                 break
 
             paging = payload.get("paging") or {}
@@ -236,12 +235,12 @@ def buscar_jogadores_liga(cfg, estado_reqs):
             time.sleep(1.2)
 
         if len(registros) > 0:
-            return formatar_registros(registros, cfg)
+            acumulado_liga.extend(formatar_registros(registros, cfg))
 
-        if bloqueio_temporada:
+        if pular_temporada:
             continue
 
-    return []
+    return acumulado_liga
 
 
 def salvar_json(mapa_por_id, atualizar_data, data_anterior):
