@@ -1,4 +1,4 @@
-name: Atualizar Dados FBref
+name: Atualizar Dados API-Football
 
 on:
   schedule:
@@ -21,9 +21,11 @@ jobs:
           python-version: '3.12'
 
       - name: Instalar bibliotecas
-        run: pip install soccerdata pandas numpy
+        run: pip install requests pandas numpy
 
       - name: Executar scraper e gerar JSON
+        env:
+          APIFOOTBALL_KEY: ${{ secrets.APIFOOTBALL_KEY }}
         run: python update_stats.py
 
       - name: Salvar jogadores.json atualizado
