@@ -9,13 +9,13 @@ from datetime import datetime, timezone
 API_KEY = os.environ.get("APIFOOTBALL_KEY", "").strip()
 BASE_URL = "https://v3.football.api-sports.io"
 ARQUIVO_SAIDA = "jogadores.json"
-MINUTOS_MINIMOS = 450
+MINUTOS_MINIMOS = 270
 
 # IDs de liga na API-Football (ex.: 39 = Premier League, 71 = Brasileirão Série A)
 # Máximo de páginas por liga para economizar requisições do plano gratuito
 LIGAS_CONFIG = [
-    {"id": 39, "nome": "Premier League", "fator": 1.00, "temporadas": [2025, 2024], "max_paginas": 3},
-    {"id": 71, "nome": "Brasileirão Série A", "fator": 0.85, "temporadas": [2026, 2025, 2024], "max_paginas": 3},
+    {"id": 39, "nome": "Premier League", "fator": 1.00, "temporadas": [2025, 2024], "max_paginas": 6},
+    {"id": 71, "nome": "Brasileirão Série A", "fator": 0.85, "temporadas": [2026, 2025, 2024], "max_paginas": 6},
 ]
 
 
