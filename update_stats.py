@@ -10,21 +10,24 @@ BASE_URL = "https://v3.football.api-sports.io"
 ARQUIVO_SAIDA = "jogadores.json"
 MINUTOS_MINIMOS = 270
 
-# Limite de requisições por execução para não estourar a cota diária do plano free (ex.: 100/dia)
-MAX_REQUISICOES_POR_EXECUCAO = 85
+# Margem de segurança alta para rodar até o bloqueio real da API ou limite diário
+MAX_REQUISICOES_POR_EXECUCAO = 98
 
-# Amplie esta lista conforme as ligas e temporadas liberadas no seu plano
 LIGAS_CONFIG = [
-    {"id": 39, "nome": "Premier League", "fator": 1.00, "temporadas": [2025, 2024], "max_paginas": 12},
-    {"id": 140, "nome": "La Liga", "fator": 0.95, "temporadas": [2025, 2024], "max_paginas": 12},
-    {"id": 78, "nome": "Bundesliga", "fator": 0.93, "temporadas": [2025, 2024], "max_paginas": 12},
-    {"id": 135, "nome": "Serie A", "fator": 0.92, "temporadas": [2025, 2024], "max_paginas": 12},
-    {"id": 61, "nome": "Ligue 1", "fator": 0.88, "temporadas": [2025, 2024], "max_paginas": 12},
-    {"id": 71, "nome": "Brasileirão Série A", "fator": 0.85, "temporadas": [2026, 2025, 2024], "max_paginas": 15},
-    {"id": 72, "nome": "Brasileirão Série B", "fator": 0.72, "temporadas": [2026, 2025, 2024], "max_paginas": 15},
-    {"id": 94, "nome": "Liga Portugal", "fator": 0.84, "temporadas": [2025, 2024], "max_paginas": 10},
-    {"id": 88, "nome": "Eredivisie", "fator": 0.82, "temporadas": [2025, 2024], "max_paginas": 10},
+    {"id": 71, "nome": "Brasileirão Série A", "fator": 0.85, "temporadas": [2026, 2025, 2024], "max_paginas": 10},
+    {"id": 39, "nome": "Premier League", "fator": 1.00, "temporadas": [2025, 2024], "max_paginas": 8},
+    {"id": 140, "nome": "La Liga", "fator": 0.95, "temporadas": [2025, 2024], "max_paginas": 8},
+    {"id": 78, "nome": "Bundesliga", "fator": 0.93, "temporadas": [2025, 2024], "max_paginas": 8},
+    {"id": 135, "nome": "Serie A", "fator": 0.92, "temporadas": [2025, 2024], "max_paginas": 8},
+    {"id": 61, "nome": "Ligue 1", "fator": 0.88, "temporadas": [2025, 2024], "max_paginas": 8},
+    {"id": 72, "nome": "Brasileirão Série B", "fator": 0.72, "temporadas": [2026, 2025, 2024], "max_paginas": 10},
+    {"id": 94, "nome": "Liga Portugal", "fator": 0.84, "temporadas": [2025, 2024], "max_paginas": 6},
+    {"id": 88, "nome": "Eredivisie", "fator": 0.82, "temporadas": [2025, 2024], "max_paginas": 6},
 ]
+
+
+class LimiteDiarioAtingido(Exception):
+    pass
 
 
 def calcular_percentil(serie):
@@ -61,6 +64,65 @@ def mapear_posicao(pos_api):
     return pos or "MEI"
 
 
+def _detectou_bloqueio_cota(status_code, payload_erros, texto_resposta=""):
+    if status_code == 429:
+        return True
+    texto = f"{payload_erros or ''} {texto_resposta or ''}".lower()
+    termos_limite = [
+        "rate limit",
+        "too many requests",
+        "request limit",
+        "requests limit",
+        "daily limit",
+        "quota",
+        "limit reached",
+        "exceeded",
+        "plan",
+        "suspended",
+    ]
+    return any(termo in texto for termo in termos_limite)
+
+
+def formatar_registros(registros, cfg):
+    if not registros:
+        return []
+
+    df = pd.DataFrame(registros)
+    for _, idx in df.groupby("posicao").groups.items():
+        df.loc[idx, "ataqueArea"] = calcular_percentil(df.loc[idx, "ataque_bruto"])
+        df.loc[idx, "criacao"] = calcular_percentil(df.loc[idx, "criacao_bruto"])
+        df.loc[idx, "drible1x1"] = calcular_percentil(df.loc[idx, "drible_bruto"])
+        df.loc[idx, "cruzamento"] = calcular_percentil(df.loc[idx, "cruzamento_bruto"])
+        df.loc[idx, "construcao"] = calcular_percentil(df.loc[idx, "construcao_bruto"])
+        df.loc[idx, "defesa"] = calcular_percentil(df.loc[idx, "defesa_bruto"])
+        df.loc[idx, "dueloAereo"] = calcular_percentil(df.loc[idx, "aereo_bruto"])
+
+    jogadores_formatados = []
+    for _, row in df.iterrows():
+        if not row["nome"]:
+            continue
+        ident = f"apifb_{cfg['id']}_{row['api_id']}_{row['nome']}_{row['clube']}".lower()
+        ident = "".join(c if c.isalnum() or c == "_" else "_" for c in ident)
+        jogadores_formatados.append({
+            "id": ident,
+            "nome": row["nome"],
+            "clube": row["clube"],
+            "liga": row["liga"],
+            "fatorLiga": float(row["fatorLiga"]),
+            "idade": int(row["idade"]),
+            "posicao": row["posicao"],
+            "minutos": int(row["minutos"]),
+            "ataqueArea": float(row["ataqueArea"]),
+            "criacao": float(row["criacao"]),
+            "drible1x1": float(row["drible1x1"]),
+            "cruzamento": float(row["cruzamento"]),
+            "construcao": float(row["construcao"]),
+            "defesa": float(row["defesa"]),
+            "dueloAereo": float(row["dueloAereo"]),
+        })
+    return jogadores_formatados
+
+
 def buscar_jogadores_liga(cfg, estado_reqs):
     headers = {"x-apisports-key": API_KEY}
     nome_liga = cfg["nome"]
@@ -69,19 +131,17 @@ def buscar_jogadores_liga(cfg, estado_reqs):
 
     for temporada in cfg.get("temporadas", []):
         if estado_reqs["usadas"] >= MAX_REQUISICOES_POR_EXECUCAO:
-            print("[INFO] Limite de requisições da execução atingido. Parando com segurança.")
-            break
+            raise LimiteDiarioAtingido("Limite configurado por execução atingido.")
 
         print(f"[INFO] Consultando {nome_liga} (ID {liga_id}) - temporada {temporada}...")
         registros = []
         pagina = 1
         total_paginas = 1
-        bloqueio_plano = False
+        bloqueio_temporada = False
 
         while pagina <= total_paginas and pagina <= max_paginas:
             if estado_reqs["usadas"] >= MAX_REQUISICOES_POR_EXECUCAO:
-                print("[INFO] Limite de requisições da execução atingido durante a paginação.")
-                break
+                raise LimiteDiarioAtingido("Limite configurado por execução atingido.")
 
             try:
                 estado_reqs["usadas"] += 1
@@ -91,17 +151,25 @@ def buscar_jogadores_liga(cfg, estado_reqs):
                     params={"league": liga_id, "season": temporada, "page": pagina},
                     timeout=25,
                 )
+                status = resp.status_code
+                texto = resp.text
+                if status == 429 or _detectou_bloqueio_cota(status, None, texto):
+                    raise LimiteDiarioAtingido(f"Bloqueio/limite detectado no HTTP {status}.")
                 resp.raise_for_status()
                 payload = resp.json()
+            except LimiteDiarioAtingido:
+                raise
             except Exception as erro:
                 print(f"[ERRO] Falha na requisição ({nome_liga}, {temporada}, pág {pagina}): {erro}")
                 break
 
             erros = payload.get("errors")
             if erros:
+                if _detectou_bloqueio_cota(resp.status_code, erros, texto):
+                    raise LimiteDiarioAtingido(f"API-Football bloqueou por limite: {erros}")
                 print(f"[AVISO] API retornou erro em {nome_liga} ({temporada}): {erros}")
                 registros = []
-                bloqueio_plano = True
+                bloqueio_temporada = True
                 break
 
             paging = payload.get("paging") or {}
@@ -168,88 +236,23 @@ def buscar_jogadores_liga(cfg, estado_reqs):
             time.sleep(1.2)
 
         if len(registros) > 0:
-            df = pd.DataFrame(registros)
-            for _, idx in df.groupby("posicao").groups.items():
-                df.loc[idx, "ataqueArea"] = calcular_percentil(df.loc[idx, "ataque_bruto"])
-                df.loc[idx, "criacao"] = calcular_percentil(df.loc[idx, "criacao_bruto"])
-                df.loc[idx, "drible1x1"] = calcular_percentil(df.loc[idx, "drible_bruto"])
-                df.loc[idx, "cruzamento"] = calcular_percentil(df.loc[idx, "cruzamento_bruto"])
-                df.loc[idx, "construcao"] = calcular_percentil(df.loc[idx, "construcao_bruto"])
-                df.loc[idx, "defesa"] = calcular_percentil(df.loc[idx, "defesa_bruto"])
-                df.loc[idx, "dueloAereo"] = calcular_percentil(df.loc[idx, "aereo_bruto"])
+            return formatar_registros(registros, cfg)
 
-            jogadores_formatados = []
-            for _, row in df.iterrows():
-                if not row["nome"]:
-                    continue
-                ident = f"apifb_{cfg['id']}_{row['api_id']}_{row['nome']}_{row['clube']}".lower()
-                ident = "".join(c if c.isalnum() or c == "_" else "_" for c in ident)
-                jogadores_formatados.append({
-                    "id": ident,
-                    "nome": row["nome"],
-                    "clube": row["clube"],
-                    "liga": row["liga"],
-                    "fatorLiga": float(row["fatorLiga"]),
-                    "idade": int(row["idade"]),
-                    "posicao": row["posicao"],
-                    "minutos": int(row["minutos"]),
-                    "ataqueArea": float(row["ataqueArea"]),
-                    "criacao": float(row["criacao"]),
-                    "drible1x1": float(row["drible1x1"]),
-                    "cruzamento": float(row["cruzamento"]),
-                    "construcao": float(row["construcao"]),
-                    "defesa": float(row["defesa"]),
-                    "dueloAereo": float(row["dueloAereo"]),
-                })
-            return jogadores_formatados
-
-        if bloqueio_plano:
+        if bloqueio_temporada:
             continue
 
     return []
 
 
-def processar_dados():
-    if not API_KEY:
-        print("[AVISO] Secret APIFOOTBALL_KEY não encontrada. Mantendo base anterior.")
-        return
-
-    base_anterior, data_anterior = carregar_base_anterior(ARQUIVO_SAIDA)
-
-    # Indexa por ID para acumular jogadores de várias ligas sem perder os já baixados
-    mapa_por_id = {}
-    for j in base_anterior:
-        jid = j.get("id")
-        if jid:
-            mapa_por_id[jid] = j
-
-    estado_reqs = {"usadas": 0}
-    ligas_atualizadas = 0
-
-    for cfg in LIGAS_CONFIG:
-        if estado_reqs["usadas"] >= MAX_REQUISICOES_POR_EXECUCAO:
-            break
-
-        nome_liga = cfg["nome"]
-        novos = buscar_jogadores_liga(cfg, estado_reqs)
-        if len(novos) > 0:
-            for item in novos:
-                mapa_por_id[item["id"]] = item
-            ligas_atualizadas += 1
-            print(f"[OK] {nome_liga}: +{len(novos)} jogadores processados (total acumulado: {len(mapa_por_id)}).")
-        else:
-            print(f"[AVISO] {nome_liga}: sem dados novos nesta tentativa. Mantendo anteriores se houver.")
-        time.sleep(1.5)
-
+def salvar_json(mapa_por_id, atualizar_data, data_anterior):
     jogadores_finais = list(mapa_por_id.values())
-
     if len(jogadores_finais) == 0:
-        print("[AVISO] Nenhum jogador disponível. Mantendo arquivo existente sem sobrescrever.")
+        print("[AVISO] Nenhum jogador disponível para salvar. Mantendo base intacta.")
         return
 
     timestamp_final = (
         datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-        if (ligas_atualizadas > 0 or not data_anterior)
+        if (atualizar_data or not data_anterior)
         else data_anterior
     )
 
@@ -262,10 +265,42 @@ def processar_dados():
     with open(ARQUIVO_SAIDA, "w", encoding="utf-8") as arquivo:
         json.dump(saida, arquivo, ensure_ascii=False, indent=2)
 
-    print(
-        f"[CONCLUÍDO] {len(jogadores_finais)} jogadores salvos em {ARQUIVO_SAIDA} "
-        f"(requisições usadas nesta rodada: {estado_reqs['usadas']}/{MAX_REQUISICOES_POR_EXECUCAO})."
-    )
+    print(f"[SALVO] {len(jogadores_finais)} jogadores gravados em {ARQUIVO_SAIDA} ({timestamp_final}).")
+
+
+def processar_dados():
+    if not API_KEY:
+        print("[AVISO] Secret APIFOOTBALL_KEY não encontrada. Mantendo base anterior.")
+        return
+
+    base_anterior, data_anterior = carregar_base_anterior(ARQUIVO_SAIDA)
+
+    mapa_por_id = {}
+    for j in base_anterior:
+        jid = j.get("id")
+        if jid:
+            mapa_por_id[jid] = j
+
+    estado_reqs = {"usadas": 0}
+    teve_atualizacao = False
+
+    try:
+        for cfg in LIGAS_CONFIG:
+            nome_liga = cfg["nome"]
+            novos = buscar_jogadores_liga(cfg, estado_reqs)
+            if len(novos) > 0:
+                for item in novos:
+                    mapa_por_id[item["id"]] = item
+                teve_atualizacao = True
+                print(f"[OK] {nome_liga}: +{len(novos)} jogadores (acumulado: {len(mapa_por_id)}).")
+            else:
+                print(f"[AVISO] {nome_liga}: sem dados novos nesta tentativa.")
+            time.sleep(1.5)
+    except LimiteDiarioAtingido as motivo:
+        print(f"[PARADA SEGURA] {motivo} Salvando tudo que foi coletado até agora...")
+    finally:
+        salvar_json(mapa_por_id, teve_atualizacao, data_anterior)
+        print(f"[RESUMO] Requisições usadas nesta execução: {estado_reqs['usadas']}/{MAX_REQUISICOES_POR_EXECUCAO}.")
 
 
 if __name__ == "__main__":
