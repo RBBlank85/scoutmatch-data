@@ -1,7 +1,6 @@
 import json
 import os
 import time
-import numpy as np
 import pandas as pd
 import requests
 from datetime import datetime, timezone
@@ -11,11 +10,20 @@ BASE_URL = "https://v3.football.api-sports.io"
 ARQUIVO_SAIDA = "jogadores.json"
 MINUTOS_MINIMOS = 270
 
-# IDs de liga na API-Football (ex.: 39 = Premier League, 71 = Brasileirão Série A)
-# Máximo de páginas por liga para economizar requisições do plano gratuito
+# Limite de requisições por execução para não estourar a cota diária do plano free (ex.: 100/dia)
+MAX_REQUISICOES_POR_EXECUCAO = 85
+
+# Amplie esta lista conforme as ligas e temporadas liberadas no seu plano
 LIGAS_CONFIG = [
-    {"id": 39, "nome": "Premier League", "fator": 1.00, "temporadas": [2025, 2024], "max_paginas": 6},
-    {"id": 71, "nome": "Brasileirão Série A", "fator": 0.85, "temporadas": [2026, 2025, 2024], "max_paginas": 6},
+    {"id": 39, "nome": "Premier League", "fator": 1.00, "temporadas": [2025, 2024], "max_paginas": 12},
+    {"id": 140, "nome": "La Liga", "fator": 0.95, "temporadas": [2025, 2024], "max_paginas": 12},
+    {"id": 78, "nome": "Bundesliga", "fator": 0.93, "temporadas": [2025, 2024], "max_paginas": 12},
+    {"id": 135, "nome": "Serie A", "fator": 0.92, "temporadas": [2025, 2024], "max_paginas": 12},
+    {"id": 61, "nome": "Ligue 1", "fator": 0.88, "temporadas": [2025, 2024], "max_paginas": 12},
+    {"id": 71, "nome": "Brasileirão Série A", "fator": 0.85, "temporadas": [2026, 2025, 2024], "max_paginas": 15},
+    {"id": 72, "nome": "Brasileirão Série B", "fator": 0.72, "temporadas": [2026, 2025, 2024], "max_paginas": 15},
+    {"id": 94, "nome": "Liga Portugal", "fator": 0.84, "temporadas": [2025, 2024], "max_paginas": 10},
+    {"id": 88, "nome": "Eredivisie", "fator": 0.82, "temporadas": [2025, 2024], "max_paginas": 10},
 ]
 
 
@@ -53,20 +61,30 @@ def mapear_posicao(pos_api):
     return pos or "MEI"
 
 
-def buscar_jogadores_liga(cfg):
+def buscar_jogadores_liga(cfg, estado_reqs):
     headers = {"x-apisports-key": API_KEY}
     nome_liga = cfg["nome"]
     liga_id = cfg["id"]
-    max_paginas = cfg.get("max_paginas", 2)
+    max_paginas = cfg.get("max_paginas", 5)
 
     for temporada in cfg.get("temporadas", []):
+        if estado_reqs["usadas"] >= MAX_REQUISICOES_POR_EXECUCAO:
+            print("[INFO] Limite de requisições da execução atingido. Parando com segurança.")
+            break
+
         print(f"[INFO] Consultando {nome_liga} (ID {liga_id}) - temporada {temporada}...")
         registros = []
         pagina = 1
         total_paginas = 1
+        bloqueio_plano = False
 
         while pagina <= total_paginas and pagina <= max_paginas:
+            if estado_reqs["usadas"] >= MAX_REQUISICOES_POR_EXECUCAO:
+                print("[INFO] Limite de requisições da execução atingido durante a paginação.")
+                break
+
             try:
+                estado_reqs["usadas"] += 1
                 resp = requests.get(
                     f"{BASE_URL}/players",
                     headers=headers,
@@ -83,6 +101,7 @@ def buscar_jogadores_liga(cfg):
             if erros:
                 print(f"[AVISO] API retornou erro em {nome_liga} ({temporada}): {erros}")
                 registros = []
+                bloqueio_plano = True
                 break
 
             paging = payload.get("paging") or {}
@@ -98,7 +117,6 @@ def buscar_jogadores_liga(cfg):
                 if not stats_lista:
                     continue
 
-                # Pega a estatística da liga consultada (ou a primeira disponível)
                 st = next(
                     (s for s in stats_lista if (s.get("league") or {}).get("id") == liga_id),
                     stats_lista[0],
@@ -185,6 +203,9 @@ def buscar_jogadores_liga(cfg):
                 })
             return jogadores_formatados
 
+        if bloqueio_plano:
+            continue
+
     return []
 
 
@@ -194,28 +215,33 @@ def processar_dados():
         return
 
     base_anterior, data_anterior = carregar_base_anterior(ARQUIVO_SAIDA)
-    mapa_por_liga = {}
-    for j in base_anterior:
-        liga_nome = j.get("liga")
-        if liga_nome:
-            mapa_por_liga.setdefault(liga_nome, []).append(j)
 
+    # Indexa por ID para acumular jogadores de várias ligas sem perder os já baixados
+    mapa_por_id = {}
+    for j in base_anterior:
+        jid = j.get("id")
+        if jid:
+            mapa_por_id[jid] = j
+
+    estado_reqs = {"usadas": 0}
     ligas_atualizadas = 0
 
     for cfg in LIGAS_CONFIG:
+        if estado_reqs["usadas"] >= MAX_REQUISICOES_POR_EXECUCAO:
+            break
+
         nome_liga = cfg["nome"]
-        novos = buscar_jogadores_liga(cfg)
+        novos = buscar_jogadores_liga(cfg, estado_reqs)
         if len(novos) > 0:
-            mapa_por_liga[nome_liga] = novos
+            for item in novos:
+                mapa_por_id[item["id"]] = item
             ligas_atualizadas += 1
-            print(f"[OK] {nome_liga}: {len(novos)} jogadores carregados.")
+            print(f"[OK] {nome_liga}: +{len(novos)} jogadores processados (total acumulado: {len(mapa_por_id)}).")
         else:
             print(f"[AVISO] {nome_liga}: sem dados novos nesta tentativa. Mantendo anteriores se houver.")
         time.sleep(1.5)
 
-    jogadores_finais = []
-    for lista in mapa_por_liga.values():
-        jogadores_finais.extend(lista)
+    jogadores_finais = list(mapa_por_id.values())
 
     if len(jogadores_finais) == 0:
         print("[AVISO] Nenhum jogador disponível. Mantendo arquivo existente sem sobrescrever.")
@@ -236,7 +262,10 @@ def processar_dados():
     with open(ARQUIVO_SAIDA, "w", encoding="utf-8") as arquivo:
         json.dump(saida, arquivo, ensure_ascii=False, indent=2)
 
-    print(f"[CONCLUÍDO] {len(jogadores_finais)} jogadores salvos em {ARQUIVO_SAIDA}.")
+    print(
+        f"[CONCLUÍDO] {len(jogadores_finais)} jogadores salvos em {ARQUIVO_SAIDA} "
+        f"(requisições usadas nesta rodada: {estado_reqs['usadas']}/{MAX_REQUISICOES_POR_EXECUCAO})."
+    )
 
 
 if __name__ == "__main__":
