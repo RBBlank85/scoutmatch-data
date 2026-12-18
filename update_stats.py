@@ -52,6 +52,15 @@ COLUNAS_META = {
     "wage", "salary", "value", "market_value_in_eur",
 }
 
+MAPA_PREFIXOS_FONTES = {
+    "ea_": "EA FC Snapshot",
+    "fm_": "FM Local CSV",
+    "api_": "API-Football",
+    "fd_": "football-data.org",
+    "br_": "Extras BR",
+    "ext_": "Extra CSV",
+}
+
 
 def normalizar_texto(txt: str) -> str:
     txt = unicodedata.normalize("NFKD", txt or "")
@@ -71,34 +80,34 @@ def ler_txt(row: dict, *chaves, padrao="") -> str:
     return padrao
 
 
-def tentar_numero(valor) -> tuple[bool, float, float]:
+def tentar_numero(valor) -> tuple[bool, float]:
     if valor is None:
-        return (False, 0.0, 0.0)
+        return (False, 0.0)
     txt = str(valor).strip().replace(",", ".")
     if not txt or txt in {"-", "N/A", "na", "null", "none"}:
-        return (False, 0.0, 0.0)
+        return (False, 0.0)
     if "-" in txt and not txt.startswith("-"):
         partes = txt.split("-")
         if len(partes) == 2:
             try:
                 orig = (float(partes[0]) + float(partes[1])) / 2.0
                 norm = max(0.0, min(100.0, orig * 5.0 if orig <= 20.0 else orig))
-                return (True, round(norm, 2), round(orig, 2))
+                return (True, round(norm, 1))
             except ValueError:
-                return (False, 0.0, 0.0)
+                return (False, 0.0)
     try:
         orig = float(txt)
     except ValueError:
-        return (False, 0.0, 0.0)
+        return (False, 0.0)
     if orig >= 1900.0 or (100.0 < orig < 1900.0):
-        return (False, 0.0, 0.0)
+        return (False, 0.0)
     if 0.0 <= orig <= 1.0:
         norm = orig * 100.0
     elif orig <= 20.0:
         norm = orig * 5.0
     else:
         norm = orig
-    return (True, round(max(0.0, min(100.0, norm)), 2), round(orig, 2))
+    return (True, round(max(0.0, min(100.0, norm)), 1))
 
 
 def mapear_posicao(pos_raw: str) -> str:
@@ -129,7 +138,7 @@ def carregar_aliases() -> dict:
             data = json.load(f)
         return {normalizar_texto(k): normalizar_texto(v) for k, v in data.items()}
     except Exception as e:
-        print(f"[WARN] aliases.json inválido: {e}")
+        print(f"[WARN] aliases.json invalido: {e}")
         return {}
 
 
@@ -174,15 +183,13 @@ def parse_csv_registros(conteudo: str, prefixo_fonte: str, rotulo_fonte: str) ->
             idade = 25
 
         atributos = {}
-        atributos_raw = {}
         for chave, valor in row.items():
             if chave in COLUNAS_META:
                 continue
-            ok, norm, orig = tentar_numero(valor)
+            ok, norm = tentar_numero(valor)
             if ok:
                 chave_ns = chave if chave.startswith(f"{prefixo_fonte}_") else f"{prefixo_fonte}_{chave}"
                 atributos[chave_ns] = norm
-                atributos_raw[chave_ns] = orig
 
         out.append({
             "id": f"{prefixo_fonte}_{uid}",
@@ -194,7 +201,6 @@ def parse_csv_registros(conteudo: str, prefixo_fonte: str, rotulo_fonte: str) ->
             "posicaoDetalhada": pos_raw,
             "fonte": rotulo_fonte,
             "atributos": atributos,
-            "atributosRaw": atributos_raw,
         })
     return out
 
@@ -223,17 +229,15 @@ def parse_api_football_json(payload: dict) -> list[dict]:
         rating = float(games.get("rating") or 0)
 
         atributos = {}
-        atributos_raw = {}
-        for k, (norm, orig) in {
-            "api_rating": (rating * 10.0, rating),
-            "api_goals_p90": (min(100.0, (goals / mins) * 90.0 * 120.0), round((goals / mins) * 90.0, 2)),
-            "api_assists_p90": (min(100.0, (assists / mins) * 90.0 * 150.0), round((assists / mins) * 90.0, 2)),
-            "api_passes_tot": (min(100.0, passes_tot / 25.0), passes_tot),
-            "api_pass_acc": (min(100.0, passes_acc), passes_acc),
+        for k, norm in {
+            "api_rating": rating * 10.0,
+            "api_goals_p90": min(100.0, (goals / mins) * 90.0 * 120.0),
+            "api_assists_p90": min(100.0, (assists / mins) * 90.0 * 150.0),
+            "api_passes_tot": min(100.0, passes_tot / 25.0),
+            "api_pass_acc": min(100.0, passes_acc),
         }.items():
-            if orig > 0:
-                atributos[k] = round(norm, 2)
-                atributos_raw[k] = orig
+            if norm > 0:
+                atributos[k] = round(norm, 1)
 
         registros.append({
             "id": f"api_{uid}",
@@ -245,7 +249,6 @@ def parse_api_football_json(payload: dict) -> list[dict]:
             "posicaoDetalhada": pos_raw,
             "fonte": "API-Football",
             "atributos": atributos,
-            "atributosRaw": atributos_raw,
         })
     return registros
 
@@ -272,7 +275,6 @@ def parse_football_data_json(payload: dict) -> list[dict]:
             "posicaoDetalhada": pos_raw,
             "fonte": "football-data.org",
             "atributos": {},
-            "atributosRaw": {},
         })
     return registros
 
@@ -290,8 +292,6 @@ def mesclar_registro(base: dict, novo: dict) -> dict:
     for k, v in novo["atributos"].items():
         if k not in base["atributos"]:
             base["atributos"][k] = v
-            base["atributosRaw"][k] = novo["atributosRaw"].get(k, v)
-            base["_fontesPorChave"][k] = novo["fonte"]
     return base
 
 
@@ -362,24 +362,22 @@ def main():
                 extras_br = json.load(f)
             regs = []
             for idx, item in enumerate(extras_br, start=1):
-                attrs, attrs_raw = {}, {}
+                attrs = {}
                 for k, v in (item.get("atributos") or {}).items():
-                    ok, norm, orig = tentar_numero(v)
+                    ok, norm = tentar_numero(v)
                     if ok:
                         chave = normalizar_chave(k)
                         attrs[chave] = norm
-                        attrs_raw[chave] = orig
                 regs.append({
                     "id": item.get("id") or f"br_{idx}",
                     "nome": item["nome"],
                     "clube": item.get("clube") or "Sem Clube",
-                    "liga": item.get("liga") or "Brasileirão Série A",
+                    "liga": item.get("liga") or "Brasileirao Serie A",
                     "idade": int(item.get("idade") or 25),
                     "posicao": mapear_posicao(item.get("posicao") or "MEI"),
                     "posicaoDetalhada": item.get("posicaoDetalhada") or item.get("posicao") or "MEI",
                     "fonte": "Extras BR",
                     "atributos": attrs,
-                    "atributosRaw": attrs_raw,
                 })
             todos_registros.extend(regs)
             fontes_status.append({"fonte": "Extras BR", "registros": len(regs), "status": "ok"})
@@ -404,9 +402,7 @@ def main():
                 "posicao": r["posicao"],
                 "posicaoDetalhada": r["posicaoDetalhada"],
                 "atributos": dict(r["atributos"]),
-                "atributosRaw": dict(r["atributosRaw"]),
                 "_fontes": [r["fonte"]],
-                "_fontesPorChave": {k: r["fonte"] for k in r["atributos"]},
             }
         else:
             mesclar_registro(banco[chave], r)
@@ -416,7 +412,6 @@ def main():
     for item in banco.values():
         schema_set.update(item["atributos"].keys())
         item["fontesPresentes"] = item.pop("_fontes")
-        item["fontesPorChave"] = item.pop("_fontesPorChave")
         item["completudeMetricas"] = len(item["atributos"])
         jogadores.append(item)
 
@@ -444,10 +439,11 @@ def main():
             "atualizado_em": agora,
             "total_jogadores": len(jogadores),
             "total_metricas": len(schema_metricas),
+            "mapaPrefixosFontes": MAPA_PREFIXOS_FONTES,
             "fontesStatus": fontes_status,
         }, f, ensure_ascii=False, indent=2)
 
-    print(f"OK: {len(jogadores)} jogadores, {len(schema_metricas)} métricas.")
+    print(f"OK: {len(jogadores)} jogadores, {len(schema_metricas)} metricas.")
 
 
 if __name__ == "__main__":
