@@ -7,7 +7,7 @@ import urllib.request
 from datetime import datetime, timezone
 
 OUTPUT_FILE = "jogadores.json"
-MAX_JOGADORES = 10000
+MAX_JOGADORES = 100000
 
 FCRADAR_API_KEY = os.environ.get("FCRADAR_API_KEY", "").strip()
 FCRADAR_BASE_URL = os.environ.get("FCRADAR_BASE_URL", "https://api.fcradar.com/v1").rstrip("/")
@@ -36,9 +36,9 @@ FATOR_LIGA = {
 def ler_num(row: dict, *chaves, padrao=50) -> int:
     for k in chaves:
         val = row.get(k)
-        if val not in (None, ""):
+        if val is not None and str(val).strip() != "":
             try:
-                return max(0, min(100, int(round(float(val)))))
+                return max(0, min(100, int(round(float(str(val).strip().replace(",", "."))))))
             except ValueError:
                 pass
     return padrao
@@ -47,7 +47,7 @@ def ler_num(row: dict, *chaves, padrao=50) -> int:
 def ler_txt(row: dict, *chaves, padrao="") -> str:
     for k in chaves:
         val = row.get(k)
-        if val not in (None, ""):
+        if val is not None and str(val).strip() != "":
             return str(val).strip()
     return padrao
 
@@ -91,22 +91,52 @@ def carregar_json_existente() -> dict:
         return {"jogadores": [], "ultima_sync_delta": None}
 
 
+def normalizar_chaves_row(row: dict) -> dict:
+    return {
+        (k.strip().lower() if isinstance(k, str) else k): v
+        for k, v in row.items()
+        if k is not None
+    }
+
+
 def converter_csv_para_jogadores(conteudo_csv: str) -> list:
-    primeira = conteudo_csv.splitlines()[0] if conteudo_csv else ""
+    linhas = conteudo_csv.splitlines()
+    primeira = linhas[0] if linhas else ""
     delim = ";" if primeira.count(";") > primeira.count(",") else ","
     reader = csv.DictReader(io.StringIO(conteudo_csv), delimiter=delim)
 
+    if reader.fieldnames:
+        cols = [c.strip().lower() for c in reader.fieldnames if c]
+        print(f"[CSV] Total de colunas: {len(cols)} | Primeiras: {cols[:12]}")
+
     jogadores = []
-    for idx, row in enumerate(reader, start=1):
-        nome = ler_txt(row, "common_name", "short_name", "name", "long_name", "player_name")
+    pulados_sem_nome = 0
+    total_linhas = 0
+
+    for idx, raw_row in enumerate(reader, start=1):
+        total_linhas += 1
+        row = normalizar_chaves_row(raw_row)
+
+        nome = ler_txt(
+            row,
+            "common_name",
+            "short_name",
+            "name",
+            "long_name",
+            "player_name",
+            "full_name",
+        )
         if not nome:
+            pulados_sem_nome += 1
             continue
 
         clube = ler_txt(row, "club_name", "club", "team", "team_name", padrao="Sem Clube")
         liga = ler_txt(row, "league_name", "league", padrao="Outras Ligas")
-        pos = mapear_posicao(ler_txt(row, "player_positions", "positions", "position", "pos", padrao="CM"))
+        pos = mapear_posicao(
+            ler_txt(row, "player_positions", "positions", "position", "pos", padrao="CM")
+        )
         idade = calcular_idade(row)
-        overall = ler_num(row, "overall", "overall_rating", "ovr", padrao=65)
+        overall = ler_num(row, "overall", "overall_rating", "ovr", "rating", padrao=65)
         pid = ler_txt(row, "player_id", "sofifa_id", "id", padrao=str(idx))
 
         shooting = ler_num(row, "shooting", "sho", "attacking_finishing", "finishing", padrao=overall)
@@ -137,6 +167,8 @@ def converter_csv_para_jogadores(conteudo_csv: str) -> list:
             "dueloAereo": int(round((heading + physicality) / 2)),
             "_overall": overall,
         })
+
+    print(f"[CSV] Linhas lidas: {total_linhas} | Puladas sem nome: {pulados_sem_nome} | Válidos: {len(jogadores)}")
 
     jogadores.sort(key=lambda x: x["_overall"], reverse=True)
     jogadores = jogadores[:MAX_JOGADORES]
@@ -208,7 +240,9 @@ def main():
         print(f"Baixando CSV de {SNAPSHOT_CSV_URL}...")
         req = urllib.request.Request(SNAPSHOT_CSV_URL, headers={"User-Agent": "scoutmatch-sync/1.0"})
         with urllib.request.urlopen(req, timeout=60) as resp:
-            csv_texto = resp.read().decode("utf-8-sig", errors="replace")
+            raw_bytes = resp.read()
+        print(f"[HTTP] Bytes baixados: {len(raw_bytes)}")
+        csv_texto = raw_bytes.decode("utf-8-sig", errors="replace")
         jogadores = sorted(
             converter_csv_para_jogadores(csv_texto),
             key=lambda x: (x["liga"], x["clube"], x["nome"]),
