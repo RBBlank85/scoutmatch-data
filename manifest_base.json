@@ -1,7 +1,15 @@
 {
-  "atualizado_em": "2026-12-18T17:07:24.429352+00:00",
+  "atualizado_em": "2026-12-18T17:11:56.859931+00:00",
   "total_jogadores": 19787,
   "total_metricas": 47,
+  "mapaPrefixosFontes": {
+    "ea_": "EA FC Snapshot",
+    "fm_": "FM Local CSV",
+    "api_": "API-Football",
+    "fd_": "football-data.org",
+    "br_": "Extras BR",
+    "ext_": "Extra CSV"
+  },
   "fontesStatus": [
     {
       "fonte": "EA FC Snapshot",
