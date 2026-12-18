@@ -1,4 +1,4 @@
-name: Atualizar jogadores.json (football-data.org)
+name: Sincronizar jogadores.json (EA FC + FCRadar)
 
 on:
   schedule:
@@ -9,7 +9,7 @@ permissions:
   contents: write
 
 jobs:
-  update-stats:
+  sync:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout do repositório
@@ -20,9 +20,10 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Coletar dados via football-data.org
+      - name: Sincronizar base
         env:
-          FOOTBALL_DATA_KEY: ${{ secrets.FOOTBALL_DATA_KEY }}
+          SNAPSHOT_CSV_URL: ${{ vars.SNAPSHOT_CSV_URL }}
+          FCRADAR_API_KEY: ${{ secrets.FCRADAR_API_KEY }}
         run: python update_stats.py
 
       - name: Commit e push do jogadores.json
@@ -33,6 +34,6 @@ jobs:
           if git diff --staged --quiet; then
             echo "Sem alterações em jogadores.json"
           else
-            git commit -m "chore: atualizar jogadores.json via football-data.org"
+            git commit -m "chore: sincronizar jogadores.json"
             git push
           fi
