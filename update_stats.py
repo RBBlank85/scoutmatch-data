@@ -52,6 +52,21 @@ def ler_txt(row: dict, *chaves, padrao="") -> str:
     return padrao
 
 
+def resolver_nome(row: dict, idx: int) -> str:
+    common = ler_txt(row, "common_name", "short_name", "name", "long_name", "player_name", "full_name")
+    if common:
+        return common
+
+    first = ler_txt(row, "first_name")
+    last = ler_txt(row, "last_name")
+    montado = f"{first} {last}".strip()
+    if montado:
+        return montado
+
+    pid = ler_txt(row, "player_id", "sofifa_id", "id", padrao=str(idx))
+    return f"Jogador {pid}"
+
+
 def calcular_idade(row: dict) -> int:
     idade_direta = ler_num(row, "age", padrao=-1)
     if idade_direta > 0:
@@ -110,33 +125,34 @@ def converter_csv_para_jogadores(conteudo_csv: str) -> list:
         print(f"[CSV] Total de colunas: {len(cols)} | Primeiras: {cols[:12]}")
 
     jogadores = []
-    pulados_sem_nome = 0
+    montados_por_nome = 0
+    fallback_id = 0
     total_linhas = 0
 
     for idx, raw_row in enumerate(reader, start=1):
         total_linhas += 1
         row = normalizar_chaves_row(raw_row)
 
-        nome = ler_txt(
-            row,
-            "common_name",
-            "short_name",
-            "name",
-            "long_name",
-            "player_name",
-            "full_name",
-        )
-        if not nome:
-            pulados_sem_nome += 1
-            continue
+        common = ler_txt(row, "common_name", "short_name", "name", "long_name", "player_name", "full_name")
+        first = ler_txt(row, "first_name")
+        last = ler_txt(row, "last_name")
+        if common:
+            nome = common
+        elif f"{first} {last}".strip():
+            nome = f"{first} {last}".strip()
+            montados_por_nome += 1
+        else:
+            pid = ler_txt(row, "player_id", "sofifa_id", "id", padrao=str(idx))
+            nome = f"Jogador {pid}"
+            fallback_id += 1
 
-        clube = ler_txt(row, "club_name", "club", "team", "team_name", padrao="Sem Clube")
-        liga = ler_txt(row, "league_name", "league", padrao="Outras Ligas")
+        clube = ler_txt(row, "club", "club_name", "team", "team_name", padrao="Sem Clube")
+        liga = ler_txt(row, "league", "league_name", padrao="Outras Ligas")
         pos = mapear_posicao(
-            ler_txt(row, "player_positions", "positions", "position", "pos", padrao="CM")
+            ler_txt(row, "position", "player_positions", "positions", "pos", padrao="CM")
         )
         idade = calcular_idade(row)
-        overall = ler_num(row, "overall", "overall_rating", "ovr", "rating", padrao=65)
+        overall = ler_num(row, "overall_rating", "overall", "ovr", "rating", padrao=65)
         pid = ler_txt(row, "player_id", "sofifa_id", "id", padrao=str(idx))
 
         shooting = ler_num(row, "shooting", "sho", "attacking_finishing", "finishing", padrao=overall)
@@ -168,7 +184,10 @@ def converter_csv_para_jogadores(conteudo_csv: str) -> list:
             "_overall": overall,
         })
 
-    print(f"[CSV] Linhas lidas: {total_linhas} | Puladas sem nome: {pulados_sem_nome} | Válidos: {len(jogadores)}")
+    print(
+        f"[CSV] Linhas lidas: {total_linhas} | Montados first+last: {montados_por_nome} "
+        f"| Fallback ID: {fallback_id} | Válidos: {len(jogadores)}"
+    )
 
     jogadores.sort(key=lambda x: x["_overall"], reverse=True)
     jogadores = jogadores[:MAX_JOGADORES]
