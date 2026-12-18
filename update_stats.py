@@ -1,22 +1,30 @@
 import json
 import os
 import time
-import urllib.request
+import unicodedata
 import urllib.error
+import urllib.request
 from datetime import datetime, timezone
 
 API_KEY = os.environ.get("FOOTBALL_DATA_KEY", "")
 BASE_URL = "https://api.football-data.org/v4"
 OUTPUT_FILE = "jogadores.json"
 
-# Códigos de competições do plano gratuito (ex: Brasileirão, Premier League, La Liga, etc.)
 COMPETICOES = {
     "BSA": {"nome": "Brasileirão Série A", "fatorLiga": 0.78},
-    "PL":  {"nome": "Premier League",      "fatorLiga": 1.00},
-    "PD":  {"nome": "La Liga",             "fatorLiga": 0.96},
-    "SA":  {"nome": "Serie A",             "fatorLiga": 0.94},
-    "BL1": {"nome": "Bundesliga",          "fatorLiga": 0.93},
-    "FL1": {"nome": "Ligue 1",             "fatorLiga": 0.90},
+    "PL": {"nome": "Premier League", "fatorLiga": 1.00},
+    "PD": {"nome": "La Liga", "fatorLiga": 0.96},
+    "SA": {"nome": "Serie A", "fatorLiga": 0.94},
+    "BL1": {"nome": "Bundesliga", "fatorLiga": 0.93},
+    "FL1": {"nome": "Ligue 1", "fatorLiga": 0.90},
+}
+
+ALIASES_CLUBE = {
+    "gremio": "Grêmio",
+    "gremio fbpa": "Grêmio",
+    "atletico mg": "Atlético-MG",
+    "atletico mineiro": "Atlético-MG",
+    "sao paulo fc": "São Paulo",
 }
 
 MAPA_POSICAO = {
@@ -34,6 +42,25 @@ MAPA_POSICAO = {
     "Left Winger": "ATA",
     "Right Winger": "ATA",
 }
+
+
+def normalizar_texto(texto: str) -> str:
+    if not texto:
+        return ""
+    sem_acento = unicodedata.normalize("NFKD", texto)
+    sem_acento = "".join(ch for ch in sem_acento if not unicodedata.combining(ch))
+    return " ".join(sem_acento.lower().strip().split())
+
+
+def normalizar_clube(clube: str) -> str:
+    chave = normalizar_texto(clube)
+    return ALIASES_CLUBE.get(chave, (clube or "Sem Clube").strip())
+
+
+def chave_jogador(jogador: dict) -> str:
+    nome = normalizar_texto(jogador.get("nome", ""))
+    clube = normalizar_texto(normalizar_clube(jogador.get("clube", "")))
+    return f"{nome}|{clube}"
 
 
 def get_json(path: str):
@@ -62,10 +89,6 @@ def calcular_idade(data_nasc: str) -> int:
 
 
 def estimar_metricas(posicao: str, gols: int = 0, assistencias: int = 0):
-    """
-    Gera percentis 0-100 coerentes com a posição + bônus real de gols/assistências
-    enquanto o plano free não entrega eventos profundos (dribles, desarmes, duelos).
-    """
     bonus_ata = min(35, gols * 4)
     bonus_cri = min(30, assistencias * 6)
 
@@ -99,7 +122,6 @@ def estimar_metricas(posicao: str, gols: int = 0, assistencias: int = 0):
             "defesa": 55,
             "dueloAereo": 45,
         }
-    # ATA
     return {
         "ataqueArea": min(100, 65 + bonus_ata),
         "criacao": min(100, 52 + bonus_cri),
@@ -128,7 +150,6 @@ def main():
     for code, info in COMPETICOES.items():
         print(f"Buscando {info['nome']} ({code})...")
 
-        # 1) Artilheiros da temporada atual (gols + assistências reais)
         scorers_data = get_json(f"/competitions/{code}/scorers?limit=50")
         gols_map = {}
         if scorers_data and "scorers" in scorers_data:
@@ -143,18 +164,21 @@ def main():
                     }
         time.sleep(6.5)
 
-        # 2) Elencos atuais da competição
         teams_data = get_json(f"/competitions/{code}/teams")
         if teams_data and "teams" in teams_data:
             for team in teams_data["teams"]:
-                clube = team.get("shortName") or team.get("name") or "Sem Clube"
+                clube = normalizar_clube(
+                    team.get("shortName") or team.get("name") or "Sem Clube"
+                )
                 for p in team.get("squad", []):
                     pid = str(p.get("id", ""))
                     if not pid:
                         continue
                     pos_raw = p.get("position") or "Midfield"
                     pos = MAPA_POSICAO.get(pos_raw, "MEI")
-                    stats = gols_map.get(pid, {"gols": 0, "assistencias": 0, "partidas": 0})
+                    stats = gols_map.get(
+                        pid, {"gols": 0, "assistencias": 0, "partidas": 0}
+                    )
 
                     registro = {
                         "id": f"fd_{pid}",
@@ -170,7 +194,31 @@ def main():
                     mapa_por_id[registro["id"]] = registro
         time.sleep(6.5)
 
-    jogadores = sorted(mapa_por_id.values(), key=lambda x: (x["liga"], x["clube"], x["nome"]))
+    fator_por_liga = {v["nome"]: v["fatorLiga"] for v in COMPETICOES.values()}
+    por_chave = {}
+
+    for j in mapa_por_id.values():
+        j["clube"] = normalizar_clube(j.get("clube", ""))
+        liga = (j.get("liga") or "").strip()
+        j["fatorLiga"] = fator_por_liga.get(liga, j.get("fatorLiga", 0.8))
+
+        chave = chave_jogador(j)
+        atual = por_chave.get(chave)
+        if not atual:
+            por_chave[chave] = j
+            continue
+
+        j_fd = str(j.get("id", "")).startswith("fd_")
+        atual_fd = str(atual.get("id", "")).startswith("fd_")
+        if (j_fd and not atual_fd) or (
+            j_fd == atual_fd and (j.get("minutos", 0) >= atual.get("minutos", 0))
+        ):
+            por_chave[chave] = j
+
+    jogadores = sorted(
+        por_chave.values(), key=lambda x: (x["liga"], x["clube"], x["nome"])
+    )
+
     saida = {
         "atualizado_em": datetime.now(timezone.utc).isoformat(),
         "fonte": "football-data.org (v4)",
