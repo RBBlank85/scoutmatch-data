@@ -1,5 +1,5 @@
 {
-  "atualizado_em": "2026-12-18T17:11:56.859931+00:00",
+  "atualizado_em": "2026-12-18T17:15:24.242515+00:00",
   "total_jogadores": 19787,
   "total_metricas": 47,
   "mapaPrefixosFontes": {
@@ -20,11 +20,6 @@
       "fonte": "API-Football",
       "registros": 0,
       "status": "ok"
-    },
-    {
-      "fonte": "football-data.org",
-      "registros": 0,
-      "status": "erro: HTTP Error 403: "
     },
     {
       "fonte": "Extras BR",
