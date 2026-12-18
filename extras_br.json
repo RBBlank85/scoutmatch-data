@@ -1,0 +1,17 @@
+[
+  {
+    "id": "br_alan_patrick",
+    "nome": "Alan Patrick",
+    "clube": "Internacional",
+    "liga": "Brasileirão Série A",
+    "idade": 35,
+    "posicao": "MEI",
+    "posicaoDetalhada": "CAM / CM",
+    "atributos": {
+      "vision": 88,
+      "short_passing": 87,
+      "ball_control": 86,
+      "composure": 85
+    }
+  }
+]
