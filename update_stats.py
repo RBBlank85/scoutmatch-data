@@ -1,235 +1,247 @@
+import csv
+import io
 import json
 import os
-import time
-import unicodedata
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
-API_KEY = os.environ.get("FOOTBALL_DATA_KEY", "")
-BASE_URL = "https://api.football-data.org/v4"
 OUTPUT_FILE = "jogadores.json"
+MAX_JOGADORES = 10000
 
-COMPETICOES = {
-    "BSA": {"nome": "Brasileirão Série A", "fatorLiga": 0.78},
-    "PL": {"nome": "Premier League", "fatorLiga": 1.00},
-    "PD": {"nome": "La Liga", "fatorLiga": 0.96},
-    "SA": {"nome": "Serie A", "fatorLiga": 0.94},
-    "BL1": {"nome": "Bundesliga", "fatorLiga": 0.93},
-    "FL1": {"nome": "Ligue 1", "fatorLiga": 0.90},
-}
+FCRADAR_API_KEY = os.environ.get("FCRADAR_API_KEY", "").strip()
+FCRADAR_BASE_URL = os.environ.get("FCRADAR_BASE_URL", "https://api.fcradar.com/v1").rstrip("/")
+SNAPSHOT_CSV_URL = os.environ.get("SNAPSHOT_CSV_URL", "").strip()
+LOCAL_CSV = "eafc_players.csv"
 
-ALIASES_CLUBE = {
-    "gremio": "Grêmio",
-    "gremio fbpa": "Grêmio",
-    "atletico mg": "Atlético-MG",
-    "atletico mineiro": "Atlético-MG",
-    "sao paulo fc": "São Paulo",
-}
-
-MAPA_POSICAO = {
-    "Goalkeeper": "GOL",
-    "Defence": "ZAG",
-    "Centre-Back": "ZAG",
-    "Left-Back": "ZAG",
-    "Right-Back": "ZAG",
-    "Midfield": "MEI",
-    "Central Midfield": "MEI",
-    "Defensive Midfield": "MEI",
-    "Attacking Midfield": "MEI",
-    "Offence": "ATA",
-    "Centre-Forward": "ATA",
-    "Left Winger": "ATA",
-    "Right Winger": "ATA",
+FATOR_LIGA = {
+    "English Premier League": 1.00,
+    "Premier League": 1.00,
+    "Spain Primera Division": 0.96,
+    "La Liga": 0.96,
+    "Italian Serie A": 0.94,
+    "Serie A": 0.94,
+    "German 1. Bundesliga": 0.93,
+    "Bundesliga": 0.93,
+    "French Ligue 1": 0.90,
+    "Ligue 1": 0.90,
+    "Campeonato Brasileiro Série A": 0.78,
+    "Brasileirão Série A": 0.78,
+    "Liga Portugal": 0.85,
+    "Liga Portugal Betclic": 0.85,
+    "Holland Eredivisie": 0.83,
 }
 
 
-def normalizar_texto(texto: str) -> str:
-    if not texto:
-        return ""
-    sem_acento = unicodedata.normalize("NFKD", texto)
-    sem_acento = "".join(ch for ch in sem_acento if not unicodedata.combining(ch))
-    return " ".join(sem_acento.lower().strip().split())
-
-
-def normalizar_clube(clube: str) -> str:
-    chave = normalizar_texto(clube)
-    return ALIASES_CLUBE.get(chave, (clube or "Sem Clube").strip())
-
-
-def chave_jogador(jogador: dict) -> str:
-    nome = normalizar_texto(jogador.get("nome", ""))
-    clube = normalizar_texto(normalizar_clube(jogador.get("clube", "")))
-    return f"{nome}|{clube}"
-
-
-def get_json(path: str):
-    url = f"{BASE_URL}{path}"
-    req = urllib.request.Request(url, headers={"X-Auth-Token": API_KEY})
-    try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        print(f"[ERRO HTTP {e.code}] {path}: {e.reason}")
-        return None
-    except Exception as e:
-        print(f"[ERRO] {path}: {e}")
-        return None
-
-
-def calcular_idade(data_nasc: str) -> int:
-    if not data_nasc:
-        return 25
-    try:
-        nasc = datetime.strptime(data_nasc, "%Y-%m-%d")
-        hoje = datetime.now()
-        return hoje.year - nasc.year - ((hoje.month, hoje.day) < (nasc.month, nasc.day))
-    except Exception:
-        return 25
-
-
-def estimar_metricas(posicao: str, gols: int = 0, assistencias: int = 0):
-    bonus_ata = min(35, gols * 4)
-    bonus_cri = min(30, assistencias * 6)
-
-    if posicao == "GOL":
-        return {
-            "ataqueArea": 10,
-            "criacao": 20,
-            "drible1x1": 15,
-            "cruzamento": 10,
-            "construcao": 55,
-            "defesa": 80,
-            "dueloAereo": 78,
-        }
-    if posicao == "ZAG":
-        return {
-            "ataqueArea": min(100, 35 + bonus_ata),
-            "criacao": min(100, 35 + bonus_cri),
-            "drible1x1": 40,
-            "cruzamento": 30,
-            "construcao": 65,
-            "defesa": 78,
-            "dueloAereo": 80,
-        }
-    if posicao == "MEI":
-        return {
-            "ataqueArea": min(100, 50 + bonus_ata),
-            "criacao": min(100, 68 + bonus_cri),
-            "drible1x1": 65,
-            "cruzamento": 60,
-            "construcao": 75,
-            "defesa": 55,
-            "dueloAereo": 45,
-        }
-    return {
-        "ataqueArea": min(100, 65 + bonus_ata),
-        "criacao": min(100, 52 + bonus_cri),
-        "drible1x1": 70,
-        "cruzamento": 50,
-        "construcao": 48,
-        "defesa": 30,
-        "dueloAereo": 58,
-    }
-
-
-def main():
-    if not API_KEY:
-        raise SystemExit("Defina a variável de ambiente FOOTBALL_DATA_KEY.")
-
-    mapa_por_id = {}
-    if os.path.exists(OUTPUT_FILE):
-        with open(OUTPUT_FILE, "r", encoding="utf-8") as f:
+def ler_num(row: dict, *chaves, padrao=50) -> int:
+    for k in chaves:
+        val = row.get(k)
+        if val not in (None, ""):
             try:
-                antigo = json.load(f)
-                for j in antigo.get("jogadores", []):
-                    mapa_por_id[str(j["id"])] = j
-            except Exception:
+                return max(0, min(100, int(round(float(val)))))
+            except ValueError:
                 pass
+    return padrao
 
-    for code, info in COMPETICOES.items():
-        print(f"Buscando {info['nome']} ({code})...")
 
-        scorers_data = get_json(f"/competitions/{code}/scorers?limit=50")
-        gols_map = {}
-        if scorers_data and "scorers" in scorers_data:
-            for item in scorers_data["scorers"]:
-                p = item.get("player", {})
-                pid = str(p.get("id", ""))
-                if pid:
-                    gols_map[pid] = {
-                        "gols": item.get("goals") or 0,
-                        "assistencias": item.get("assists") or 0,
-                        "partidas": item.get("playedMatches") or 0,
-                    }
-        time.sleep(6.5)
+def ler_txt(row: dict, *chaves, padrao="") -> str:
+    for k in chaves:
+        val = row.get(k)
+        if val not in (None, ""):
+            return str(val).strip()
+    return padrao
 
-        teams_data = get_json(f"/competitions/{code}/teams")
-        if teams_data and "teams" in teams_data:
-            for team in teams_data["teams"]:
-                clube = normalizar_clube(
-                    team.get("shortName") or team.get("name") or "Sem Clube"
-                )
-                for p in team.get("squad", []):
-                    pid = str(p.get("id", ""))
-                    if not pid:
-                        continue
-                    pos_raw = p.get("position") or "Midfield"
-                    pos = MAPA_POSICAO.get(pos_raw, "MEI")
-                    stats = gols_map.get(
-                        pid, {"gols": 0, "assistencias": 0, "partidas": 0}
-                    )
 
-                    registro = {
-                        "id": f"fd_{pid}",
-                        "nome": p.get("name", "Desconhecido"),
-                        "clube": clube,
-                        "liga": info["nome"],
-                        "fatorLiga": info["fatorLiga"],
-                        "idade": calcular_idade(p.get("dateOfBirth")),
-                        "posicao": pos,
-                        "minutos": stats["partidas"] * 75,
-                        **estimar_metricas(pos, stats["gols"], stats["assistencias"]),
-                    }
-                    mapa_por_id[registro["id"]] = registro
-        time.sleep(6.5)
+def calcular_idade(row: dict) -> int:
+    idade_direta = ler_num(row, "age", padrao=-1)
+    if idade_direta > 0:
+        return idade_direta
 
-    fator_por_liga = {v["nome"]: v["fatorLiga"] for v in COMPETICOES.values()}
-    por_chave = {}
+    nasc_str = ler_txt(row, "birth_date", "dob", "date_of_birth")
+    if not nasc_str:
+        return 25
+    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y"):
+        try:
+            nasc = datetime.strptime(nasc_str[:10], fmt)
+            hoje = datetime.now()
+            return hoje.year - nasc.year - ((hoje.month, hoje.day) < (nasc.month, nasc.day))
+        except ValueError:
+            pass
+    return 25
 
-    for j in mapa_por_id.values():
-        j["clube"] = normalizar_clube(j.get("clube", ""))
-        liga = (j.get("liga") or "").strip()
-        j["fatorLiga"] = fator_por_liga.get(liga, j.get("fatorLiga", 0.8))
 
-        chave = chave_jogador(j)
-        atual = por_chave.get(chave)
-        if not atual:
-            por_chave[chave] = j
+def mapear_posicao(pos_raw: str) -> str:
+    p = (pos_raw or "").split(",")[0].strip().upper()
+    if p in {"GK", "GOL"}:
+        return "GOL"
+    if p in {"CB", "LB", "RB", "LWB", "RWB", "ZAG"}:
+        return "ZAG"
+    if p in {"CDM", "CM", "CAM", "LM", "RM", "MEI"}:
+        return "MEI"
+    return "ATA"
+
+
+def carregar_json_existente() -> dict:
+    if not os.path.exists(OUTPUT_FILE):
+        return {"jogadores": [], "ultima_sync_delta": None}
+    try:
+        with open(OUTPUT_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {"jogadores": [], "ultima_sync_delta": None}
+
+
+def converter_csv_para_jogadores(conteudo_csv: str) -> list:
+    primeira = conteudo_csv.splitlines()[0] if conteudo_csv else ""
+    delim = ";" if primeira.count(";") > primeira.count(",") else ","
+    reader = csv.DictReader(io.StringIO(conteudo_csv), delimiter=delim)
+
+    jogadores = []
+    for idx, row in enumerate(reader, start=1):
+        nome = ler_txt(row, "common_name", "short_name", "name", "long_name", "player_name")
+        if not nome:
             continue
 
-        j_fd = str(j.get("id", "")).startswith("fd_")
-        atual_fd = str(atual.get("id", "")).startswith("fd_")
-        if (j_fd and not atual_fd) or (
-            j_fd == atual_fd and (j.get("minutos", 0) >= atual.get("minutos", 0))
-        ):
-            por_chave[chave] = j
+        clube = ler_txt(row, "club_name", "club", "team", "team_name", padrao="Sem Clube")
+        liga = ler_txt(row, "league_name", "league", padrao="Outras Ligas")
+        pos = mapear_posicao(ler_txt(row, "player_positions", "positions", "position", "pos", padrao="CM"))
+        idade = calcular_idade(row)
+        overall = ler_num(row, "overall", "overall_rating", "ovr", padrao=65)
+        pid = ler_txt(row, "player_id", "sofifa_id", "id", padrao=str(idx))
 
-    jogadores = sorted(
-        por_chave.values(), key=lambda x: (x["liga"], x["clube"], x["nome"])
+        shooting = ler_num(row, "shooting", "sho", "attacking_finishing", "finishing", padrao=overall)
+        positioning = ler_num(row, "mentality_positioning", "positioning", padrao=shooting)
+        passing = ler_num(row, "passing", "pas", "attacking_short_passing", "short_passing", padrao=overall)
+        vision = ler_num(row, "mentality_vision", "vision", padrao=passing)
+        dribbling = ler_num(row, "dribbling", "dri", "skill_dribbling", padrao=overall)
+        crossing = ler_num(row, "attacking_crossing", "crossing", padrao=passing)
+        defending = ler_num(row, "defending", "def", "defending_standing_tackle", "interceptions", padrao=50)
+        physicality = ler_num(row, "physicality", "physic", "phy", "power_jumping", padrao=55)
+        heading = ler_num(row, "attacking_heading_accuracy", "heading_accuracy", padrao=physicality)
+
+        jogadores.append({
+            "id": f"ea_{pid}",
+            "nome": nome,
+            "clube": clube,
+            "liga": liga,
+            "fatorLiga": FATOR_LIGA.get(liga, 0.72),
+            "idade": idade,
+            "posicao": pos,
+            "minutos": 1800,
+            "ataqueArea": int(round((shooting + positioning) / 2)),
+            "criacao": int(round((vision + passing) / 2)),
+            "drible1x1": dribbling,
+            "cruzamento": crossing,
+            "construcao": passing,
+            "defesa": defending,
+            "dueloAereo": int(round((heading + physicality) / 2)),
+            "_overall": overall,
+        })
+
+    jogadores.sort(key=lambda x: x["_overall"], reverse=True)
+    jogadores = jogadores[:MAX_JOGADORES]
+    for j in jogadores:
+        j.pop("_overall", None)
+    return jogadores
+
+
+def aplicar_delta_fcradar(base_atual: dict) -> dict:
+    mapa = {str(j["id"]): j for j in base_atual.get("jogadores", [])}
+    since = base_atual.get("ultima_sync_delta")
+    query = f"?since={since}" if since else ""
+    url = f"{FCRADAR_BASE_URL}/changes{query}"
+
+    req = urllib.request.Request(
+        url,
+        headers={"Authorization": f"Bearer {FCRADAR_API_KEY}", "Accept": "application/json"},
     )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        print(f"[FCRadar HTTP {e.code}] Mantendo base atual.")
+        return base_atual
 
-    saida = {
+    alteracoes = payload.get("changes") or payload.get("players") or []
+    for item in alteracoes:
+        pid = f"ea_{item.get('id')}"
+        if not pid or pid == "ea_None":
+            continue
+        atual = mapa.get(pid, {})
+        liga = item.get("league") or atual.get("liga", "Outras Ligas")
+        mapa[pid] = {
+            **atual,
+            "id": pid,
+            "nome": item.get("name") or atual.get("nome", "Desconhecido"),
+            "clube": item.get("club") or atual.get("clube", "Sem Clube"),
+            "liga": liga,
+            "fatorLiga": FATOR_LIGA.get(liga, atual.get("fatorLiga", 0.72)),
+            "idade": item.get("age") or atual.get("idade", 25),
+            "posicao": mapear_posicao(item.get("position") or atual.get("posicao", "MEI")),
+            "minutos": atual.get("minutos", 1800),
+            "ataqueArea": item.get("ataqueArea", atual.get("ataqueArea", 60)),
+            "criacao": item.get("criacao", atual.get("criacao", 60)),
+            "drible1x1": item.get("drible1x1", atual.get("drible1x1", 60)),
+            "cruzamento": item.get("cruzamento", atual.get("cruzamento", 60)),
+            "construcao": item.get("construcao", atual.get("construcao", 60)),
+            "defesa": item.get("defesa", atual.get("defesa", 60)),
+            "dueloAereo": item.get("dueloAereo", atual.get("dueloAereo", 60)),
+        }
+
+    jogadores = sorted(mapa.values(), key=lambda x: (x["liga"], x["clube"], x["nome"]))
+    return {
         "atualizado_em": datetime.now(timezone.utc).isoformat(),
-        "fonte": "football-data.org (v4)",
+        "fonte": "EA FC Snapshot + FCRadar Delta",
+        "ultima_sync_delta": payload.get("next_since") or datetime.now(timezone.utc).isoformat(),
         "total_jogadores": len(jogadores),
         "jogadores": jogadores,
     }
 
-    with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
-        json.dump(saida, f, ensure_ascii=False, indent=2)
 
-    print(f"Concluído! Total de jogadores salvos: {len(jogadores)}")
+def main():
+    base_atual = carregar_json_existente()
+
+    if FCRADAR_API_KEY and base_atual.get("jogadores"):
+        print("Sincronizando delta via FCRadar /changes...")
+        saida = aplicar_delta_fcradar(base_atual)
+    elif SNAPSHOT_CSV_URL:
+        print(f"Baixando CSV de {SNAPSHOT_CSV_URL}...")
+        req = urllib.request.Request(SNAPSHOT_CSV_URL, headers={"User-Agent": "scoutmatch-sync/1.0"})
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            csv_texto = resp.read().decode("utf-8-sig", errors="replace")
+        jogadores = sorted(
+            converter_csv_para_jogadores(csv_texto),
+            key=lambda x: (x["liga"], x["clube"], x["nome"]),
+        )
+        saida = {
+            "atualizado_em": datetime.now(timezone.utc).isoformat(),
+            "fonte": "EA FC Snapshot (CSV)",
+            "ultima_sync_delta": None,
+            "total_jogadores": len(jogadores),
+            "jogadores": jogadores,
+        }
+    elif os.path.exists(LOCAL_CSV):
+        print(f"Convertendo {LOCAL_CSV}...")
+        with open(LOCAL_CSV, "r", encoding="utf-8-sig") as f:
+            csv_texto = f.read()
+        jogadores = sorted(
+            converter_csv_para_jogadores(csv_texto),
+            key=lambda x: (x["liga"], x["clube"], x["nome"]),
+        )
+        saida = {
+            "atualizado_em": datetime.now(timezone.utc).isoformat(),
+            "fonte": "EA FC Snapshot (local)",
+            "ultima_sync_delta": None,
+            "total_jogadores": len(jogadores),
+            "jogadores": jogadores,
+        }
+    else:
+        raise SystemExit("Nenhuma fonte encontrada.")
+
+    with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
+        json.dump(saida, f, ensure_ascii=False, separators=(",", ":"))
+
+    print(f"Salvo {OUTPUT_FILE} com {saida['total_jogadores']} jogadores.")
 
 
 if __name__ == "__main__":
