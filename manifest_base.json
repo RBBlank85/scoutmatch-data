@@ -1,5 +1,5 @@
 {
-  "atualizado_em": "2026-12-18T17:01:48.849742+00:00",
+  "atualizado_em": "2026-12-18T17:07:24.429352+00:00",
   "total_jogadores": 19787,
   "total_metricas": 47,
   "fontesStatus": [
@@ -9,19 +9,14 @@
       "status": "ok"
     },
     {
-      "fonte": "Extra CSV",
-      "registros": 0,
-      "status": "erro: <urlopen error unknown url type: [https>"
-    },
-    {
       "fonte": "API-Football",
       "registros": 0,
-      "status": "erro: <urlopen error unknown url type: [https>"
+      "status": "ok"
     },
     {
       "fonte": "football-data.org",
       "registros": 0,
-      "status": "erro: <urlopen error unknown url type: [https>"
+      "status": "erro: HTTP Error 403: "
     },
     {
       "fonte": "Extras BR",
